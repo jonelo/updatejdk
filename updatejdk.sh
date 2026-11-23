@@ -359,12 +359,26 @@ function fetchJq {
 }
 
 
+# params: checksum command like SHA_CMD, file
+# prints the hex digest of the file
+#---------------------------------------------------------------
+function digest {
+#---------------------------------------------------------------
+  case "$1" in
+    # openssl prints "SHA2-256(stdin)= <hex>" (BSD syntax), "(stdin)= <hex>"
+    # or, as LibreSSL, just "<hex>"
+    openssl*) $1 < "$2" | sed 's/^.*= //' ;;
+    *) $1 "$2" | cut -d' ' -f1 ;;
+  esac
+}
+
+
 # params: file
 # prints the SHA-256 of the file
 #---------------------------------------------------------------
 function sha256 {
 #---------------------------------------------------------------
-  $SHA_CMD "$1" | cut -d' ' -f1
+  digest "$SHA_CMD" "$1"
 }
 
 
@@ -373,7 +387,7 @@ function sha256 {
 #---------------------------------------------------------------
 function sha1 {
 #---------------------------------------------------------------
-  $SHA1_CMD "$1" | cut -d' ' -f1
+  digest "$SHA1_CMD" "$1"
 }
 
 
@@ -404,8 +418,8 @@ function checksumNextTo {
 }
 
 
-# sets OS, ARCH, SHA_CMD, SHA1_CMD, OWNER, ALTERNATIVES and the default
-# TARGET_DIR
+# sets OS, ARCH, SHA_CMD, SHA1_CMD (on Linux sha256sum and sha1sum, or else
+# openssl), OWNER, ALTERNATIVES and the default TARGET_DIR
 #---------------------------------------------------------------
 function detectPlatform {
 #---------------------------------------------------------------
@@ -424,8 +438,18 @@ function detectPlatform {
       if [ -f /etc/alpine-release ] || ldd --version 2>&1 | grep -qi musl; then
         OS="alpine-linux"
       fi
-      SHA_CMD="sha256sum"
-      SHA1_CMD="sha1sum"
+      # slim systems like XXRI OS have no sha256sum, but openssl; without
+      # both, checkPrerequisites names sha256sum and how to install it
+      if command -v sha256sum > /dev/null 2>&1 || ! command -v openssl > /dev/null 2>&1; then
+        SHA_CMD="sha256sum"
+      else
+        SHA_CMD="openssl dgst -sha256"
+      fi
+      if command -v sha1sum > /dev/null 2>&1 || ! command -v openssl > /dev/null 2>&1; then
+        SHA1_CMD="sha1sum"
+      else
+        SHA1_CMD="openssl dgst -sha1"
+      fi
       OWNER="root:root"
       DEFAULT_DIR="/usr/lib/jvm"
       if command -v update-alternatives > /dev/null 2>&1; then

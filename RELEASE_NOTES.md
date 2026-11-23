@@ -1,5 +1,10 @@
 # Release notes
 
+## Unreleased
+
+- On Linux, the checksums are computed by `openssl dgst` if `sha256sum` or `sha1sum` is not installed, as on the slim XXRI OS, rather than failing.
+- The README explains how to point `TMPDIR` to a directory on disk if `/tmp` is too small to unpack a JDK, as the tmpfs of XXRI OS.
+
 ## 2.0.0 (2026-10-24)
 
 The first release of `updatejdk.sh`. It is a new development, based on the ideas of `update_jdk` from the [bashberries](https://github.com/jonelo/bashberries) project. As the last version of `update_jdk` was 1.20.0, the version numbers continue at 2.0.0. It is licensed under the [Apache License 2.0](LICENSE).

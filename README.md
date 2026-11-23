@@ -8,7 +8,7 @@ The binaries are taken from the [Adoptium API](https://api.adoptium.net/) or the
 
 - `bash`, `curl`, `jq`, `tar`
 - `jq` comes with macOS from version 15 on. If it is not installed, the script downloads jq 1.8.2 from [GitHub](https://github.com/jqlang/jq) for each run, verified by its SHA-256, on macOS and Linux for x64 and aarch64.
-- `shasum` (macOS) or `sha256sum` and `sha1sum` (Linux)
+- `shasum` (macOS) or `sha256sum` and `sha1sum` (Linux), or else `openssl`
 - `xz` on Linux, only to install a `.tar.xz` like Red Hat's builds with GNU tar
 - root privileges to write to the JVM directory, either by running as root or via `sudo`, or `doas` if there is no `sudo`, as on many Alpine systems
 
@@ -26,6 +26,8 @@ On Linux, install the requirements by
 - `apk add bash curl jq` on Alpine.
 
 `jq` may be left out, the script downloads it if it is missing (see above). If a command is missing, the script names the command that installs it.
+
+The script downloads and unpacks the archive in a temporary directory below `$TMPDIR`, or `/tmp` if it is not set, so that needs room for about twice the size of the archive, e.g. 500 MB for a JDK. On slim systems like XXRI OS, `/tmp` is a small tmpfs, and unpacking fails with "No space left on device". Point `TMPDIR` to a directory on disk then, e.g. by `mkdir -p ~/tmp` and `TMPDIR=~/tmp ./updatejdk.sh -i 21`, or `sudo TMPDIR=~/tmp ./updatejdk.sh -i 21`, as `sudo` drops `TMPDIR` otherwise. (`/var/tmp` is no way out there, it is a link to `/tmp`.)
 
 ## Installation
 
