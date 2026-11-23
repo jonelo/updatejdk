@@ -27,7 +27,7 @@ On Linux, install the requirements by
 
 `jq` may be left out, the script downloads it if it is missing (see above). If a command is missing, the script names the command that installs it.
 
-The script downloads and unpacks the archive in a temporary directory below `$TMPDIR`, or `/tmp` if it is not set, so that needs room for about twice the size of the archive, e.g. 500 MB for a JDK. On slim systems like XXRI OS, `/tmp` is a small tmpfs, and unpacking fails with "No space left on device". Point `TMPDIR` to a directory on disk then, e.g. by `mkdir -p ~/tmp` and `TMPDIR=~/tmp ./updatejdk.sh -i 21`, or `sudo TMPDIR=~/tmp ./updatejdk.sh -i 21`, as `sudo` drops `TMPDIR` otherwise. (`/var/tmp` is no way out there, it is a link to `/tmp`.)
+The script downloads and unpacks the archive in a temporary directory below `$TMPDIR`, or `/tmp` if it is not set, so that needs room for the archive and its unpacked content, e.g. about 550 MB for a JDK and 200 MB for a JRE of Java 21. It checks this before the download, estimated from the size of the archive, and stops if there is not enough space, or only warns about it with `-n` or `--no-space-check`. The estimate is generous, based on the largest growth measured for JDKs and JREs, so `--no-space-check` lets you try it anyway if you know better. On slim systems like XXRI OS, `/tmp` is a small tmpfs that has no room for a JDK. Point `TMPDIR` to a directory on disk then, e.g. by `mkdir -p ~/tmp` and `TMPDIR=~/tmp ./updatejdk.sh -i 21`, or `sudo TMPDIR=~/tmp ./updatejdk.sh -i 21`, as `sudo` drops `TMPDIR` otherwise. (`/var/tmp` is no way out there, it is a link to `/tmp`.)
 
 ## Installation
 
@@ -75,6 +75,7 @@ updatejdk.sh -C|--copyright
 | `-k`, `--keep` | with `-i` or `-u`, keep the downloaded archive in the current directory, its path is printed at the end |
 | `-L`, `--link [<path>]` | with `-i` or `-u`, create or replace a relative symbolic link to the installed variant, see [A stable path with -L](#a-stable-path-with--l) |
 | `-n`, `--dry-run` | with `-i`, `-u` or `-g`, look up the releases and show what would be done, but do not change anything |
+| `--no-space-check` | with `-i`, `-u` or `-g`, do not stop if the free space seems too small, only warn about it, see [Requirements](#requirements) |
 | `-o`, `--os <os>` | with `-l` or `-g`, the operating system: `mac`, `linux`, `alpine-linux` or `windows`, defaults to this one |
 | `-O`, `--oracle-vendor` | with `-z`, start the tzupdater with `java.vendor` "Oracle Corporation", for tzupdaters that refuse a Java of another vendor |
 | `-p`, `--package <format>` | with `-l` or `-g`, the format of the package like `tar.gz`, `zip`, `pkg`, `dmg` or `msi`, defaults to `zip` on Windows and `tar.gz` otherwise |
@@ -144,7 +145,7 @@ Without `-a`, `-l` lists Temurin and every other distribution that is installed 
 ## What it does
 
 1. It looks up the latest release of the variant through the API. If the installed release is the same, it stops here (unless `-f` is given). With `-n`, it shows what it would download and install, and stops as well.
-2. It checks the privileges for the JVM directory **before** downloading. If root is needed, `sudo` (or `doas`) asks for the password right away. Without either, the script stops with a hint to run it as root. `doas` asks again for each step unless `persist` is set in `doas.conf`.
+2. It checks the free space and the privileges for the JVM directory **before** downloading. If root is needed, `sudo` (or `doas`) asks for the password right away. Without either, the script stops with a hint to run it as root. `doas` asks again for each step unless `persist` is set in `doas.conf`.
 3. It downloads the archive, verifies its checksum and size, refuses archives with absolute paths or `..`, and unpacks it.
 4. It moves the old installation aside, puts the new one in place, and removes the old one only after that succeeded.
 5. With `-t`, it runs `java -Xmx10m -version` of the installation.

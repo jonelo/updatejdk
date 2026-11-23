@@ -3,7 +3,7 @@
 ## Unreleased
 
 - On Linux, the checksums are computed by `openssl dgst` if `sha256sum` or `sha1sum` is not installed, as on the slim XXRI OS, rather than failing.
-- The README explains how to point `TMPDIR` to a directory on disk if `/tmp` is too small to unpack a JDK, as the tmpfs of XXRI OS.
+- `-i`, `-u` and `-g` check the free space in the temporary directory and in the target directory before the download, rather than failing while unpacking, and `-n` warns about it. The new option `--no-space-check` turns the check into a warning, in case the estimate is wrong. The space needed for unpacking is estimated from the size of the archive. If `/tmp` is too small, as the tmpfs of XXRI OS, the message suggests to set `TMPDIR`, which the README explains.
 
 ## 2.0.0 (2026-10-24)
 

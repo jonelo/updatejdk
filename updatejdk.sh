@@ -112,6 +112,8 @@ Options:
                            to the highest feature version
   -n, --dry-run            with -i, -u or -g, look up the releases and show what
                            would be done, but do not change anything
+      --no-space-check     with -i, -u or -g, do not stop if the free space
+                           seems too small, only warn about it
   -o, --os <os>            with -l or -g, the operating system: mac, linux,
                            alpine-linux or windows, defaults to this one
   -O, --oracle-vendor      with -z, start the tzupdater with java.vendor
@@ -1238,6 +1240,78 @@ function checksumOf {
 }
 
 
+# params: directory, which does not need to exist
+# prints the free space of its file system in KB, a space and its mount
+# point, or nothing if df cannot tell
+#---------------------------------------------------------------
+function freeSpace {
+#---------------------------------------------------------------
+  df -Pk "$(existingAncestor "$1")" 2>/dev/null |
+    awk 'NR == 2 && $4 ~ /^[0-9]+$/ { free = $4; $1 = $2 = $3 = $4 = $5 = ""; sub(/^ +/, ""); print free " " $0 }'
+}
+
+
+# params: directory, KB needed, KB available, hint to append to the message
+# fails if fewer KB are available than needed, or only warns with -n or
+# --no-space-check
+#---------------------------------------------------------------
+function requireSpace {
+#---------------------------------------------------------------
+  [ "$3" -lt "$2" ] || return 0
+  local message
+  message="$(printf "not enough space in %s for %s: about %s MB are needed, but %s MB are available%s." \
+                    "$1" "$PKG_NAME" "$(( ($2 + 1023) / 1024 ))" "$(( $3 / 1024 ))" "$4")"
+  if [ $DRYRUN -eq 1 ] || [ $SPACE_CHECK -eq 0 ]; then
+    printf >&2 "WARNING: %s\n" "$message"
+    return 0
+  fi
+  if [ -n "$4" ]; then
+    fail "${message%.}, or use --no-space-check to try it anyway."
+  fi
+  fail "${message%.}, use --no-space-check to try it anyway."
+}
+
+
+# params: type (jdk or jre), directory the package goes to, 1 to unpack it
+# there or 0 to save the archive only
+# fails before the download if TMP_DIR or the directory has not room enough
+# for the package that was looked up, or only warns with -n or
+# --no-space-check, does nothing if its size is unknown
+#---------------------------------------------------------------
+function checkSpace {
+#---------------------------------------------------------------
+  [ -n "$PKG_SIZE" ] || return 0
+  local archive=$(( PKG_SIZE / 1024 + 1 )) unpacked=0
+  if [ "$3" -eq 1 ]; then
+    # in tenths, the most a package grew by unpacking in a test of several
+    # distributions, plus a margin: JDKs 1.9 (tar.gz) and 2.0 (tar.xz),
+    # JREs 3.2 and 5.1, as their modules compress better
+    local factor
+    case "${1}:${PKG_NAME}" in
+      jdk:*.tar.xz|jdk:*.txz) factor=23 ;;
+      jdk:*) factor=22 ;;
+      *.tar.xz|*.txz) factor=56 ;;
+      *) factor=36 ;;
+    esac
+    unpacked=$(( archive * factor / 10 ))
+  fi
+  local tmp dest
+  tmp="$(freeSpace "$TMP_DIR")"
+  dest="$(freeSpace "$2")"
+  [ -n "$tmp" ] && [ -n "$dest" ] || return 0
+  # the archive and what is unpacked of it are in TMP_DIR at the same time
+  requireSpace "$(dirname "$TMP_DIR")" $(( archive + unpacked )) "${tmp%% *}" \
+               ", set TMPDIR to a directory with more space"
+  # moving it to another file system copies it, while the old installation
+  # is still there
+  if [ "${dest#* }" != "${tmp#* }" ]; then
+    local need="$unpacked"
+    [ "$3" -eq 1 ] || need="$archive"
+    requireSpace "$2" "$need" "${dest%% *}" ""
+  fi
+}
+
+
 # params: file
 # downloads the package that was looked up to the file, verifies its
 # checksum and size
@@ -1286,10 +1360,12 @@ function getVariant {
   if [ $FORCE -eq 0 ] && [ -f "$file" ] && [ "$(checksumOf "$file")" = "$checksum" ]; then
     printf "Up to date: %s\n" "$file"
   elif [ $DRYRUN -eq 1 ]; then
+    checkSpace "$type" "$GET_DIR" 0
     printf "Would download %s\n" "$PKG_LINK"
     printf "Would save it as %s\n" "$file"
     return 0
   else
+    checkSpace "$type" "$GET_DIR" 0
     downloadVerified "${TMP_DIR}/${PKG_NAME}"
     mv -f "${TMP_DIR}/${PKG_NAME}" "$file" ||
       fail "$(printf "could not move the package to %s." "$file")"
@@ -1352,13 +1428,15 @@ function installVariant {
     fail "$(printf "%s exists, but it is not an installation of this script, refusing to replace it." "$dest")"
   fi
 
+  # check the space and the privileges before the download rather than
+  # failing after it, with -n the space only, as a warning
+  checkSpace "$type" "$TARGET_DIR" 1
   if [ $DRYRUN -eq 1 ]; then
     printf "Would download %s\n" "$link"
     printf "Would install it in %s%s\n" "$dest" "${installed:+, replacing $installed}"
     return 0
   fi
 
-  # check the privileges before the download rather than failing after it
   # a directory that does not exist yet is created in the nearest one that does
   local sudo=""
   if [ ! -w "$(existingAncestor "$TARGET_DIR")" ]; then
@@ -1828,6 +1906,7 @@ function main {
   OS_ARG=""
   FORMAT_ARG=""
   DRYRUN=0
+  SPACE_CHECK=1
   ACTION=""
   VARIANT=""
   LIST_ARG=""
@@ -1884,6 +1963,7 @@ function main {
         [ -n "$2" ] || { usage >&2; fail "$(printf "%s requires a path." "$1")"; }
         TARGET_DIR="$2"; [ "$TARGET_DIR" = "/" ] || TARGET_DIR="${TARGET_DIR%/}"; shift ;;
       -n|--dry-run) DRYRUN=1 ;;
+      --no-space-check) SPACE_CHECK=0 ;;
       -f|--force) FORCE=1 ;;
       -O|--oracle-vendor) ORACLE_VENDOR=1 ;;
       -k|--keep) KEEP=1 ;;
@@ -1928,6 +2008,8 @@ function main {
   fi
   [ $DRYRUN -eq 0 ] || [ "$ACTION" != "list" ] || { usage >&2; fail "-n can only be used with -i, -u and -g."; }
   [ $FORCE -eq 0 ] || [ "$ACTION" != "list" ] || { usage >&2; fail "-f can only be used with -i, -u and -g."; }
+  [ $SPACE_CHECK -eq 1 ] || [ "$ACTION" != "list" ] ||
+    { usage >&2; fail "--no-space-check can only be used with -i, -u and -g."; }
   if [ "$ACTION" = "install" ] || [ "$ACTION" = "update" ]; then
     for option in "${OS_ARG:+1}:-o" "${FORMAT_ARG:+1}:-p"; do
       case "$option" in
