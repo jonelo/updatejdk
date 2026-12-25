@@ -27,6 +27,9 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+# an exported CDPATH would make cd print the directory
+unset CDPATH
+
 VERSION="2.0.0"
 COPYRIGHT="Copyright (c) 2026 Johann N. Löfflmann, <https://johann.loefflmann.net>"
 HOME_PAGE="https://github.com/jonelo/updatejdk"
@@ -40,6 +43,12 @@ TZUPDATER_URL="https://www.oracle.com/java/technologies/javase-tzupdater-downloa
 # fetched if jq is not installed, like on macOS before 15
 JQ_VERSION="1.8.2"
 JQ_URL="https://github.com/jqlang/jq/releases/download/jq-${JQ_VERSION}"
+# a jq function that makes versions like 21.0.13.1+2-LTS, 8.0.514 and
+# 1.8.0_514-b01 comparable: the numbers of the version, then the build number,
+# which must not be compared with a further number of the version
+JQ_VKEY='def vkey: sub("^1\\.(?=[0-9]+\\.)"; "")
+  | [(split("+")[0] | split("-")[0] | [scan("[0-9]+") | tonumber]),
+     ([scan("(?:\\+|-b)([0-9]+)") | .[0] | tonumber][:1])];'
 
 
 #---------------------------------------------------------------
@@ -301,18 +310,20 @@ function checkPrerequisites {
 
 
 # params: URL, target file
+# fails if the URL cannot be fetched
 #---------------------------------------------------------------
 function fetch_json {
 #---------------------------------------------------------------
-  curl -fsS --retry 3 -o "$2" "$1" ||
+  try_fetch "$1" "$2" ||
     fail "$(printf "could not query %s." "$1")"
 }
 
 
 # params: URL, target file
-# like fetch_json, but follows redirects and returns 1 if the server rejects
-# the request by an HTTP 4xx error, as for something it does not offer, and
-# fails on anything else
+# follows redirects, returns 1 if the server rejects the request by an HTTP
+# 4xx error, as for something it does not offer, and fails on anything else,
+# evaluates the HTTP status itself, as curl 8.14.1 exits with 0 on HTTP errors
+# if -f is combined with --retry
 #---------------------------------------------------------------
 function try_fetch {
 #---------------------------------------------------------------
@@ -355,7 +366,7 @@ function fetchJq {
   local actual
   actual="$(sha256 "$jq")"
   [ "$actual" = "$checksum" ] ||
-    fail "$(printf "checksum mismatch for %s:\n  expected %s\n  actual   %s" "$asset" "$checksum" "$actual")"
+    fail "$(printf "checksum mismatch for %s:\n  expected %s\n  actual   %s." "$asset" "$checksum" "$actual")"
   chmod +x "$jq" || fail "$(printf "could not make %s executable." "$jq")"
   PATH="${TMP_DIR}/bin:${PATH}"
 }
@@ -612,8 +623,8 @@ function foojayPackagesJson {
     query="${query}&javafx_bundled=false&directly_downloadable=true"
     [ -z "$PKG_LIBC" ] || query="${query}&lib_c_type=${PKG_LIBC}"
     fetch_json "${FOOJAY_API}/packages?${query}" "${json}.raw"
-    jq '[.result | group_by([.major_version, .package_type, .archive_type])[]
-         | sort_by(.java_version | [scan("[0-9]+") | tonumber]) | last]' "${json}.raw" > "$json" ||
+    jq "$JQ_VKEY"'[.result | group_by([.major_version, .package_type, .archive_type])[]
+         | sort_by(.java_version | vkey) | last]' "${json}.raw" > "$json" ||
       fail "$(printf "could not read the packages of %s." "$1")"
   fi
   printf "%s" "$json"
@@ -629,9 +640,10 @@ function foojayPackagesJson {
 function foojayPlatforms {
 #---------------------------------------------------------------
   local json="${TMP_DIR}/foojay_${1}_platforms.json"
-  curl -fsS --retry 3 -o "$json" \
-    "${FOOJAY_API}/packages?distro=${1}&latest=available&release_status=ga&directly_downloadable=true" ||
-    return 0
+  # the exit code of curl does not suffice, see try_fetch
+  { curl -fsS --retry 3 -o "$json" \
+      "${FOOJAY_API}/packages?distro=${1}&latest=available&release_status=ga&directly_downloadable=true" &&
+    [ -s "$json" ]; } || return 0
   jq -r --arg archs " $ARCHS " --arg os "$2" --arg arch "$3" \
      'def words: if length > 1 then (.[:-1] | join(", ")) + " or " + last else join("") end;
       [.result[]
@@ -708,6 +720,8 @@ function parseVariant {
   case "$FEATURE" in
     ""|*[!0-9]*) fail "$(printf "\"%s\" is not a valid Java feature version." "$FEATURE")" ;;
   esac
+  # without leading zeros, which would name another installation
+  FEATURE=$((10#$FEATURE))
 }
 
 
@@ -800,11 +814,14 @@ function installedVersion {
 function packageOwner {
 #---------------------------------------------------------------
   [ "$OS" = "mac" ] && return
+  local owner=""
   if command -v dpkg > /dev/null 2>&1; then
-    dpkg -S "$1" 2>/dev/null | head -1 | cut -d: -f1
-  elif command -v rpm > /dev/null 2>&1; then
+    owner="$(dpkg -S "$1" 2>/dev/null | head -1 | cut -d: -f1)"
+    printf "%s" "$owner"
+  fi
+  # dpkg may be installed on RPM based systems as well
+  if [ -z "$owner" ] && command -v rpm > /dev/null 2>&1; then
     # rpm prints "... is not owned by any package" to stdout, so check the exit code
-    local owner
     owner="$(rpm -qf "$1" 2>/dev/null)" && printf "%s" "${owner%%$'\n'*}"
   fi
 }
@@ -836,12 +853,12 @@ function listInstalled {
 
 
 # params: version, other version
-# succeeds if the numbers of the version are greater than the other's
+# succeeds if the version is newer than the other
 #---------------------------------------------------------------
 function versionNewer {
 #---------------------------------------------------------------
   jq -en --arg a "$1" --arg b "$2" \
-     '($a | [scan("[0-9]+") | tonumber]) > ($b | [scan("[0-9]+") | tonumber])' > /dev/null
+     "$JQ_VKEY"'($a | vkey) > ($b | vkey)' > /dev/null
 }
 
 
@@ -945,11 +962,11 @@ function listAvailable {
       listLine "$label" "$type" "$release" "$formats" "$filename" "$dir" filename
       count=$((count + 1))
     done < <(jq -r --arg f "$LIST_FEATURE" --arg t "$LIST_TYPE" --arg a "$FORMAT_ARG" \
-               'group_by([.major_version, .package_type])[]
+               "$JQ_VKEY"'group_by([.major_version, .package_type])[]
                 | select(($f == "" or (.[0].major_version | tostring) == $f) and ($t == "" or .[0].package_type == $t))
                 | select($a == "" or any(.[]; .archive_type == $a))
                 | [.[0].major_version, .[0].package_type, .[0].term_of_support,
-                   (map(.java_version) | max_by([scan("[0-9]+") | tonumber])),
+                   (map(.java_version) | max_by(vkey)),
                    (map(.archive_type) | unique | join(" ")),
                    ((map(select(.archive_type == "tar.gz") | .filename) | first)
                     // (map(select(.archive_type == "tar.xz") | .filename) | first) // "")] | @tsv' \
@@ -1129,7 +1146,7 @@ function lookupFoojay {
     # Corretto publishes the SHA-256 of its latest release only, by its own
     # endpoint, so download that release, which may be newer than foojay's
     local os="$PKG_FOOJAY_OS" latest location
-    [ "$PKG_LIBC" = "musl" ] && os="alpine-linux"
+    [ "$PKG_LIBC" = "musl" ] && os="alpine"
     latest="amazon-corretto-${feature}-${arch}-${os}-${type}.${format}"
     location="$(curl -sSI --retry 3 -o /dev/null -w '%{http_code} %{redirect_url}' \
                 "https://corretto.aws/downloads/latest/${latest}" 2>"${TMP_DIR}/curl.err")" ||
@@ -1320,7 +1337,8 @@ function downloadVerified {
 #---------------------------------------------------------------
   local checksum="${PKG_SHA256:-$PKG_SHA1}"
   printf "Downloading %s ...\n" "$PKG_LINK"
-  curl -fL --retry 3 --progress-bar -o "$1" "$PKG_LINK" ||
+  # the exit code of curl does not suffice, see try_fetch
+  { curl -fL --retry 3 --progress-bar -o "$1" "$PKG_LINK" && [ -s "$1" ]; } ||
     fail "$(printf "could not download %s." "$PKG_LINK")"
 
   if [ -n "$PKG_SHA256" ]; then
@@ -1331,7 +1349,7 @@ function downloadVerified {
   local actual
   actual="$(checksumOf "$1")"
   if [ "$actual" != "$checksum" ]; then
-    fail "$(printf "checksum mismatch for %s:\n  expected %s\n  actual   %s" "$PKG_NAME" "$checksum" "$actual")"
+    fail "$(printf "checksum mismatch for %s:\n  expected %s\n  actual   %s." "$PKG_NAME" "$checksum" "$actual")"
   fi
   local actual_size
   actual_size="$(wc -c < "$1" | tr -d ' ')"
@@ -1470,6 +1488,13 @@ function installVariant {
   ! grep -qE '^/|(^|/)\.\.(/|$)' <<< "$entries" ||
     fail "$(printf "%s contains absolute paths or .., refusing to unpack it." "$name")"
 
+  # what is installed as root is for all users, regardless of the umask
+  local as_root=0
+  if [ -n "$sudo" ] || [ "$(id -u)" -eq 0 ]; then
+    as_root=1
+    umask 022
+  fi
+
   local extract="${TMP_DIR}/extract_${distro}_${feature}_${type}_${arch}"
   { mkdir -p "$extract" && tar "-x${compression}f" "${TMP_DIR}/${name}" -C "$extract"; } ||
     fail "$(printf "could not unpack %s." "$name")"
@@ -1515,16 +1540,31 @@ function installVariant {
   $sudo mkdir -p "$TARGET_DIR" "$(dirname "$marker")" ||
     fail "$(printf "could not create %s." "$TARGET_DIR")"
 
+  # copy it to the file system of the target first, where a failure does not
+  # affect the old installation, so that replacing it takes just two renames
+  STAGING="$(dirname "$marker")/$(basename "$dest").new.$$"
+  STAGING_SUDO="$sudo"
+  $sudo mv "$home" "$STAGING" ||
+    fail "$(printf "could not move the new installation to %s." "$TARGET_DIR")"
+  # tar run by root keeps the owner of the archive, which may be a user here
+  [ $as_root -eq 0 ] || $sudo chown -R "$OWNER" "$STAGING" ||
+    fail "$(printf "could not change the owner of the new installation to %s." "$OWNER")"
+
   local backup="${dest}.old.$$"
   if [ -e "$dest" ]; then
     $sudo mv "$dest" "$backup" ||
       fail "$(printf "could not move %s out of the way." "$dest")"
   fi
-  if ! $sudo mv "$home" "$dest"; then
+  if ! $sudo mv "$STAGING" "$dest"; then
     [ -e "$backup" ] && $sudo mv "$backup" "$dest"
     fail "$(printf "could not move the new installation to %s." "$dest")"
   fi
-  [ -n "$sudo" ] && $sudo chown -R "$OWNER" "$dest"
+  STAGING=""
+  # with SELinux, mv keeps the context of the temporary directory
+  if [ $as_root -eq 1 ] && command -v restorecon > /dev/null 2>&1; then
+    $sudo restorecon -R "$dest" ||
+      printf >&2 "WARNING: could not restore the SELinux context of %s.\n" "$dest"
+  fi
   if [ -e "$backup" ]; then
     $sudo rm -rf "$backup" && printf "Removed the previous installation %s\n" "$installed"
   fi
@@ -1885,6 +1925,29 @@ function updateVariants {
 }
 
 
+# params: path
+# prints the path without trailing slashes
+#---------------------------------------------------------------
+function stripSlashes {
+#---------------------------------------------------------------
+  local path="$1"
+  while [ "$path" != "/" ] && [ "${path%/}" != "$path" ]; do
+    path="${path%/}"
+  done
+  printf "%s" "$path"
+}
+
+
+# removes the temporary directory, and a new installation that was not put in
+# place because of a failure or an interruption
+#---------------------------------------------------------------
+function cleanup {
+#---------------------------------------------------------------
+  rm -rf "$TMP_DIR"
+  [ -z "$STAGING" ] || $STAGING_SUDO rm -rf "$STAGING"
+}
+
+
 # params: action
 #---------------------------------------------------------------
 function setAction {
@@ -1919,6 +1982,8 @@ function main {
   DISTRO_GIVEN=0
   SOURCE_URL=""
   SHA256_ARG=""
+  STAGING=""
+  STAGING_SUDO=""
 
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -1961,7 +2026,7 @@ function main {
           fail "$(printf "%s is not a SHA-256, it needs 64 hex digits." "$SHA256_ARG")" ;;
       -d|--dir)
         [ -n "$2" ] || { usage >&2; fail "$(printf "%s requires a path." "$1")"; }
-        TARGET_DIR="$2"; [ "$TARGET_DIR" = "/" ] || TARGET_DIR="${TARGET_DIR%/}"; shift ;;
+        TARGET_DIR="$(stripSlashes "$2")"; shift ;;
       -n|--dry-run) DRYRUN=1 ;;
       --no-space-check) SPACE_CHECK=0 ;;
       -f|--force) FORCE=1 ;;
@@ -1970,7 +2035,7 @@ function main {
       -t|--test) TEST=1 ;;
       -L|--link)
         if [ -n "$2" ] && [ "${2#-}" = "$2" ]; then
-          LINK="$2"; [ "$LINK" = "/" ] || LINK="${LINK%/}"; shift
+          LINK="$(stripSlashes "$2")"; shift
         else
           # without a path, the link is latest in the current directory, which
           # must not be taken for a link to replace if entered by a link
@@ -2025,6 +2090,8 @@ function main {
   [ -z "$TZDATA_URL" ] || [ -n "$TZUPDATER" ] || { usage >&2; fail "-Z can only be used with -z."; }
   [ $ORACLE_VENDOR -eq 0 ] || [ -n "$TZUPDATER" ] || { usage >&2; fail "-O can only be used with -z."; }
   [ -z "$SHA256_ARG" ] || [ -n "$SOURCE_URL" ] || { usage >&2; fail "-S can only be used with -s."; }
+  [ "$DISTRO" != "custom" ] ||
+    { usage >&2; fail "custom is not a distribution for -a, install from a URL by -i and -s without -a."; }
   if [ -n "$SOURCE_URL" ]; then
     [ "$ACTION" = "install" ] || { usage >&2; fail "-s can only be used with -i."; }
     [ $DISTRO_GIVEN -eq 0 ] || { usage >&2; fail "-s and -a cannot be used together."; }
@@ -2039,9 +2106,10 @@ function main {
     # an absolute path is unambiguous under sudo or doas as well
     TZUPDATER="$(cd "$(dirname "$TZUPDATER")" && pwd)/$(basename "$TZUPDATER")"
   fi
-  [ -z "$LINK" ] || resolveLinkPath
 
   detectPlatform
+  # needs the default TARGET_DIR
+  [ -z "$LINK" ] || resolveLinkPath
   SUDO="$(rootCommand)"
   checkPrerequisites curl tar "${SHA_CMD%% *}"
   setPackagePlatform "${OS_ARG:-$OS}"
@@ -2050,7 +2118,7 @@ function main {
   [ "$ACTION" = "install" ] || [ "$ACTION" = "update" ] && PKG_FORMATS="tar.gz tar.xz"
 
   TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/updatejdk.XXXXXX")" || fail "could not create a temporary directory."
-  trap 'rm -rf "$TMP_DIR"' EXIT
+  trap cleanup EXIT
   command -v jq > /dev/null 2>&1 || fetchJq
 
   case "$DISTRO" in

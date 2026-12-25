@@ -147,7 +147,7 @@ Without `-a`, `-l` lists Temurin and every other distribution that is installed 
 1. It looks up the latest release of the variant through the API. If the installed release is the same, it stops here (unless `-f` is given). With `-n`, it shows what it would download and install, and stops as well.
 2. It checks the free space and the privileges for the JVM directory **before** downloading. If root is needed, `sudo` (or `doas`) asks for the password right away. Without either, the script stops with a hint to run it as root. `doas` asks again for each step unless `persist` is set in `doas.conf`.
 3. It downloads the archive, verifies its checksum and size, refuses archives with absolute paths or `..`, and unpacks it.
-4. It moves the old installation aside, puts the new one in place, and removes the old one only after that succeeded.
+4. It copies the new installation to `.updatejdk` in the JVM directory first, then moves the old installation aside, puts the new one in place, and removes the old one only after that succeeded. If it runs as root or uses `sudo` or `doas`, the new installation belongs to root and is readable by all users, regardless of the owner in the archive and of the umask.
 5. With `-t`, it runs `java -Xmx10m -version` of the installation.
 
 Installations are named:

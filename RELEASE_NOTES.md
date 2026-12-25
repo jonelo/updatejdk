@@ -4,6 +4,16 @@
 
 - On Linux, the checksums are computed by `openssl dgst` if `sha256sum` or `sha1sum` is not installed, as on the slim XXRI OS, rather than failing.
 - `-i`, `-u` and `-g` check the free space in the temporary directory and in the target directory before the download, rather than failing while unpacking, and `-n` warns about it. The new option `--no-space-check` turns the check into a warning, in case the estimate is wrong. The space needed for unpacking is estimated from the size of the archive. If `/tmp` is too small, as the tmpfs of XXRI OS, the message suggests to set `TMPDIR`, which the README explains.
+- Security: if the script itself was run as root, e.g. by `sudo ./updatejdk.sh`, the installation kept the numeric owner of the archive, e.g. 1000 for Liberica, which may be a user of the system. It belongs to root now, as it did already if the script called `sudo` itself. To correct an existing installation, install it again by `-f`, or run `chown -R root:root` (`root:wheel` on macOS) on it.
+- Installations as root are readable by all users, even if the umask is restrictive like 077.
+- If the new installation could not be moved to the JVM directory, e.g. because the disk was full, the old one was moved into the incomplete new one rather than being restored. The new installation is now copied completely before the old one is touched, and removed again on a failure or an interruption.
+- HTTP errors are recognized with curl 8.14.1 as well, which exits with 0 on them if `-f` is combined with `--retry`. The script went on and failed with a misleading message.
+- `-a corretto` works for Alpine Linux, where it failed by "does not publish a SHA-256 or SHA-1".
+- Versions with a different number of parts, like 21.0.13+9 and 21.0.13.1+2, and those of Java 8 are compared correctly, so `-l` does not show a wrong "update available".
+- `-L` with the default JVM directory creates `latest` in it, even if the directory does not exist yet.
+- A directory that belongs to an RPM is recognized even if `dpkg` is installed as well.
+- With SELinux, the context of an installation as root is restored by `restorecon`.
+- `-a custom` is rejected with a hint to `-s`, a feature version with leading zeros like `021` is taken as `21`, several trailing slashes of `-d` and `-L` are ignored, and an exported `CDPATH` does no harm.
 
 ## 2.0.0 (2026-10-24)
 
