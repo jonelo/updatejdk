@@ -1,6 +1,6 @@
 # updatejdk
 
-`updatejdk.sh` lists, installs, updates and downloads JDKs and JREs on macOS and Linux: [Eclipse Temurin](https://adoptium.net/) by default, other distributions like Zulu, Corretto or Liberica on request, and any other `.tar.gz` or `.tar.xz` from a URL. It can also just download the packages for other operating systems and architectures, e.g. to bundle them with an application.
+`updatejdk.sh` lists, installs, updates, removes and downloads JDKs and JREs on macOS and Linux: [Eclipse Temurin](https://adoptium.net/) by default, other distributions like Zulu, Corretto or Liberica on request, and any other `.tar.gz` or `.tar.xz` from a URL. It can also just download the packages for other operating systems and architectures, e.g. to bundle them with an application.
 
 The binaries are taken from the [Adoptium API](https://api.adoptium.net/) or the [foojay Disco API](https://api.foojay.io/), verified by their checksum, and unpacked into the system's JVM directory. No package manager is needed, and you can keep several feature versions and distributions side by side and bring them all up to date with one command.
 
@@ -51,6 +51,8 @@ updatejdk.sh -i|--install <variant> -s|--source <url>
              [-S|--sha256 <hash>] [<options>]
 updatejdk.sh -u|--update [<variant>] [-a|--api <distribution>]
              [<options>]
+updatejdk.sh -r|--remove <variant> [-a|--api <distribution>]
+             [-d <path>] [-n]
 updatejdk.sh -g|--get <variant> [-a|--api <distribution>]
              [-o|--os <os>] [-p|--package <format>] [-d <path>]
 updatejdk.sh -h|--help
@@ -63,18 +65,19 @@ updatejdk.sh -C|--copyright
 | `-l`, `--list [<variant>\|<architecture>]` | list all variants that are available for this platform, or for another architecture, or only the given variant, of both types unless one is given; installed ones are marked with `*` and shown with their path; without `-a`, also those of the other distributions installed, each in a table of its own, like `-u` updates them |
 | `-i`, `--install <variant>` | install a variant, or update it if it is installed already |
 | `-u`, `--update [<variant>]` | update an installed variant, or all installed variants if `<variant>` is omitted |
+| `-r`, `--remove <variant>` | remove an installed variant, see [Removing an installation](#removing-an-installation) |
 | `-g`, `--get <variant>` | download the package of a variant and its checksum, but do not install it, see [Downloading packages with -g](#downloading-packages-with--g) |
 
 | Option | Description |
 |---|---|
-| `-a`, `--api <distribution>` | `temurin` or `adoptium` (the default), or a distribution of the foojay Disco API, see [Other distributions](#other-distributions). `-l -a` without a distribution lists all of them, `-l x64 -a` only those for x64 |
+| `-a`, `--api <distribution>` | `temurin` or `adoptium` (the default), or a distribution of the foojay Disco API, see [Other distributions](#other-distributions). `-l -a` without a distribution lists all of them, `-l x64 -a` only those for x64. With `-r`, also `custom` for an installation by `-s` |
 | `-C`, `--copyright` | print the copyright and the license and exit |
 | `-d`, `--dir <path>` | use another JVM directory instead of the default, with `-g` the directory to save the package to |
 | `-f`, `--force` | download again, and with `-i` or `-u` install again, even if the variant is up to date |
 | `-h`, `--help` | print the help and exit |
 | `-k`, `--keep` | with `-i` or `-u`, keep the downloaded archive in the current directory, its path is printed at the end |
 | `-L`, `--link [<path>]` | with `-i` or `-u`, create or replace a relative symbolic link to the installed variant, see [A stable path with -L](#a-stable-path-with--l) |
-| `-n`, `--dry-run` | with `-i`, `-u` or `-g`, look up the releases and show what would be done, but do not change anything |
+| `-n`, `--dry-run` | with `-i`, `-u` or `-g`, look up the releases and show what would be done, but do not change anything; with `-r`, show what would be removed |
 | `--no-space-check` | with `-i`, `-u` or `-g`, do not stop if the free space seems too small, only warn about it, see [Requirements](#requirements) |
 | `-o`, `--os <os>` | with `-l` or `-g`, the operating system: `mac`, `linux`, `alpine-linux` or `windows`, defaults to this one |
 | `-O`, `--oracle-vendor` | with `-z`, start the tzupdater with `java.vendor` "Oracle Corporation", for tzupdaters that refuse a Java of another vendor |
@@ -90,6 +93,8 @@ A `<variant>` is `<feature-version>[:jdk|:jre][:<architecture>]`. The type defau
 - a number like `21`,
 - `lts` for the most recent LTS release, or
 - `latest` for the most recent feature release.
+
+`-r` takes a number only.
 
 ### Examples
 
@@ -114,6 +119,8 @@ updatejdk.sh -d ~/jvm -i lts -L ~/jvm   # ... and point ~/jvm/latest to it
 updatejdk.sh -i 25 -s https://download.oracle.com/java/25/latest/jdk-25_macos-aarch64_bin.tar.gz
 updatejdk.sh -d build/jre -i 21:jre:x64       # the x64 JRE, e.g. for a universal macOS app
 updatejdk.sh -u -z ~/Downloads/tzupdater.jar   # update everything, including the time zone data
+updatejdk.sh -r 21:jre -a liberica -n   # what would be removed?
+updatejdk.sh -r 21:jre -a liberica      # remove the Liberica 21 JRE
 ```
 
 Sample output of `-l`:
@@ -174,13 +181,15 @@ The script requires a checksum, but not every distribution publishes one in the 
 
 Without any checksum, the script refuses to install.
 
+Corretto 8 has no `release` file, which names the version of a Java. The script records the version given by the API in `.updatejdk/<name>` instead.
+
 An installation is made of the `.tar.gz` of a distribution, or of its `.tar.xz` if there is no `.tar.gz`, like for Red Hat's builds for Linux. To unpack a `.tar.xz`, GNU tar needs the `xz` command, the script checks for it before downloading. BusyBox and macOS tar unpack it by themselves.
 
 ## Any tarball with -s
 
 `-s <url>` installs any `.tar.gz` or `.tar.xz` that contains a JDK or JRE, e.g. from [jdk.java.net](https://jdk.java.net/) or Oracle:
 - The SHA-256 is taken from `<url>.sha256`, `<url>.sha256.txt` or the `.sha256.txt` without `.tar.gz`. If there is none, pass it by `-S`, `--sha256 <hash>`.
-- The `<variant>` must give the feature version as a number, e.g. `-i 25` or `-i 25:jre`. After unpacking, the script checks that the archive contains exactly that, according to its `release` file and whether it has a `javac`.
+- The `<variant>` must give the feature version as a number, e.g. `-i 25` or `-i 25:jre`. After unpacking, the script checks that the archive contains exactly that, according to its `release` file and whether it has a `javac`. An archive without a `release` file is refused.
 - The installation is named `custom-<version>-<type>` (`custom-<version>.<type>` on macOS).
 - Running the same command again does nothing if the checksum has not changed. `-u` skips these installations, because a URL does not tell whether there is something newer.
 
@@ -197,7 +206,7 @@ updatejdk.sh -d build/jre -u                  # updates both later
 - `<architecture>` is one of `x64`, `aarch64`, `arm`, `ppc64le`, `s390x` and `riscv64`. `x86_64` and `amd64` are accepted for `x64`, `arm64` for `aarch64`. The type may be omitted, as in `21:x64`.
 - Only installations for another architecture have it in their name, e.g. `temurin-21-x64.jre` or `zulu-21-aarch64-jdk`. Those of this machine's architecture keep their usual name.
 - Another architecture can only be installed into a directory of your own by `-d`, so that it does not get in the way of `java_home` or `update-alternatives`. It is not registered with `update-alternatives` either.
-- After unpacking, the script checks that the archive is for the requested architecture, according to the `OS_ARCH` of its `release` file. This also applies to `-s`.
+- After unpacking, the script checks that the archive is for the requested architecture, according to the `OS_ARCH` of its `release` file. This also applies to `-s`. An archive without a `release` file, like Corretto 8, is installed without this check, the script says so.
 - `-z` and `-t` need to run the `java` of the installation. If it does not run on this machine, e.g. an x64 Java on Apple Silicon without Rosetta 2, the script skips both for it with a warning.
 - `-l x64` shows what is available for x64 and marks the x64 installations. `-l 21:x64` or `-l 21:jre:x64` narrows it down to a variant.
 - With `-u` and no `<variant>`, `-L` prefers this machine's architecture.
@@ -257,6 +266,24 @@ export JAVA_HOME=~/jvm/latest
 cd ~/jvm && updatejdk.sh -i lts -L   # the same, from within ~/jvm
 ```
 
+## Removing an installation
+
+`-r <variant>` removes an installation of Temurin, or of the distribution given by `-a`, in the default JVM directory or the one given by `-d`:
+
+```sh
+updatejdk.sh -r 21:jre -a liberica -n   # show what would be removed
+updatejdk.sh -r 21:jre -a liberica      # remove it
+updatejdk.sh -r 25 -a custom            # remove a JDK that was installed by -s
+updatejdk.sh -r 21:jre:x64 -d build/jre
+```
+
+- It removes the installation from `update-alternatives`, if it is registered there, then its directory and its record in `.updatejdk`. If it was the selected `java`, `update-alternatives` selects another one.
+- It does not ask for a confirmation, use `-n` to see first what would be removed. Without `<variant>`, it removes nothing.
+- As with `-i`, the type defaults to `jdk`. The feature version must be a number, because `lts` and `latest` may have changed since the installation.
+- It only removes what the script has a record of in `.updatejdk`. A Temurin that was installed otherwise, e.g. by the `pkg` for macOS, and a directory that belongs to a system package are left alone.
+- A symbolic link to the installation, like one by `-L`, is not removed. The script warns about those in the JVM directory. Links elsewhere and `JAVA_HOME` are up to you.
+- It needs no network. If it was interrupted, or if you deleted the directory yourself, run it to remove what is left.
+
 ## Time zone data
 
 A Java release ships the time zone data that was current when it was built. To get newer data without waiting for the next release, pass Oracle's tzupdater with `-z`:
@@ -274,16 +301,22 @@ On Linux, the script refuses to touch a directory that belongs to a system packa
 - `-i` refuses to replace them.
 - `-u` skips them, because they are updated by `dnf`/`apt`.
 
+## SELinux
+
+The policy of RHEL, Rocky Linux and Fedora knows the executables of `/usr/lib/jvm/java*` only, but not those of e.g. `/usr/lib/jvm/temurin-25-jdk`. A systemd service could not run such a `java`, so the script gives the executables the type `bin_t`, like those of the packages. Relabeling the file system, or `restorecon -R /usr/lib/jvm`, resets it. In this case, install the variant again by `-i <variant> -f`, or run:
+
+```sh
+sudo chcon -R -t bin_t /usr/lib/jvm/temurin-25-jdk/bin
+```
+
 ## Tested on
 
 - macOS (Apple Silicon), including Zulu, Corretto, Liberica, SapMachine and Oracle by `-s`
 - macOS 15.8.1 Sequoia (Intel, x64), including Zulu, Corretto, Liberica and Oracle
 - Ubuntu 26.04 LTS, x64, including `update-alternatives`, Zulu, Corretto, Liberica, SapMachine, Microsoft, Red Hat and Oracle by `-s`
 - Ubuntu 26.04.1 LTS, aarch64, including Zulu, Corretto, Liberica and Oracle
-- Rocky Linux, x64
-- Alpine Linux, x64
-
-On Rocky Linux and Alpine Linux, only Temurin has been tested.
+- Rocky Linux 10.2, x64, including SELinux, `update-alternatives`, Corretto and Liberica
+- Alpine Linux 3.19.1, x64, including Corretto and Liberica
 
 ## Release notes
 

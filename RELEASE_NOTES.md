@@ -1,7 +1,8 @@
 # Release notes
 
-## Unreleased
+## 2.1.0 (2026-12-26)
 
+- The new action `-r`, `--remove <variant>` removes an installation of this script, from `update-alternatives` as well, e.g. `-r 21:jre -a liberica`, or `-r 25 -a custom` for one by `-s`. `-n` shows what would be removed. Directories without a record in `.updatejdk` and those of system packages are left alone.
 - On Linux, the checksums are computed by `openssl dgst` if `sha256sum` or `sha1sum` is not installed, as on the slim XXRI OS, rather than failing.
 - `-i`, `-u` and `-g` check the free space in the temporary directory and in the target directory before the download, rather than failing while unpacking, and `-n` warns about it. The new option `--no-space-check` turns the check into a warning, in case the estimate is wrong. The space needed for unpacking is estimated from the size of the archive. If `/tmp` is too small, as the tmpfs of XXRI OS, the message suggests to set `TMPDIR`, which the README explains.
 - Security: if the script itself was run as root, e.g. by `sudo ./updatejdk.sh`, the installation kept the numeric owner of the archive, e.g. 1000 for Liberica, which may be a user of the system. It belongs to root now, as it did already if the script called `sudo` itself. To correct an existing installation, install it again by `-f`, or run `chown -R root:root` (`root:wheel` on macOS) on it.
@@ -9,11 +10,18 @@
 - If the new installation could not be moved to the JVM directory, e.g. because the disk was full, the old one was moved into the incomplete new one rather than being restored. The new installation is now copied completely before the old one is touched, and removed again on a failure or an interruption.
 - HTTP errors are recognized with curl 8.14.1 as well, which exits with 0 on them if `-f` is combined with `--retry`. The script went on and failed with a misleading message.
 - `-a corretto` works for Alpine Linux, where it failed by "does not publish a SHA-256 or SHA-1".
+- `-a corretto` works for Java 8, which has no `release` file, on macOS and Linux. It failed by "does not contain exactly one Java with a release file".
 - Versions with a different number of parts, like 21.0.13+9 and 21.0.13.1+2, and those of Java 8 are compared correctly, so `-l` does not show a wrong "update available".
-- `-L` with the default JVM directory creates `latest` in it, even if the directory does not exist yet.
+- `-L` with the default JVM directory creates `latest` in it, even if the directory does not exist yet, and `-L <dir>/<name>` works for a new directory `<dir>` of `-d`.
 - A directory that belongs to an RPM is recognized even if `dpkg` is installed as well.
-- With SELinux, the context of an installation as root is restored by `restorecon`.
+- With SELinux, the context of an installation is restored by `restorecon`, and the executables in `/usr/lib/jvm` get the type `bin_t`. Installations had the context of the temporary directory, so systemd services could not start their `java`. To correct an existing installation, install it again by `-f`.
 - `-a custom` is rejected with a hint to `-s`, a feature version with leading zeros like `021` is taken as `21`, several trailing slashes of `-d` and `-L` are ignored, and an exported `CDPATH` does no harm.
+
+### Tested on
+- macOS (Apple Silicon), in a directory of its own by `-d`: Temurin, installing, replacing, `-u`, `-L`, `-k`, `-t` and `-r`, Corretto 8, and with simulated failures and an interruption while replacing an installation
+- Ubuntu, x64, in `/usr/lib/jvm` with `update-alternatives`: Liberica and Zulu, Corretto 8 with `-l` and `-r`, the owner of an installation by `sudo`, a umask of 077, `-u` and `-t`, and in a directory of its own by `-d`: a disk that is full while replacing an installation, which keeps the old one
+- Alpine Linux 3.19.1, x64, with curl 8.14.1: Temurin 21 JRE, Corretto 21 and 8, by `-d` without root and with jq downloaded by the script, and as root in `/usr/lib/jvm` with a umask of 077 Temurin 21 JRE, Corretto 21 and Liberica 21 JRE: installing, `-f`, `-u`, `-t`, the owner and the permissions, and `-r`; and with `doas` called by the script Corretto 8, installing, `-t` and `-r`
+- Rocky Linux 10.2, x64, with SELinux enforcing: Temurin 21 JRE, Corretto 21 and 8 and Liberica 21 JRE by `-d` without root, and in `/usr/lib/jvm` with `update-alternatives` Temurin 25, Corretto 8 and Liberica 21 JRE: installing, `-f`, `-u`, `-t`, the owner, a umask of 077, `java` in a systemd service, and `-r`, of the selected `java` as well; and that the Temurin RPM is left alone, also with a simulated `dpkg`
 
 ## 2.0.0 (2026-10-24)
 

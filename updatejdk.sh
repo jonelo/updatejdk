@@ -1,6 +1,7 @@
 #!/bin/bash
 #
-# Lists, installs, updates and downloads JDKs and JREs on macOS and Linux.
+# Lists, installs, updates, removes and downloads JDKs and JREs on macOS and
+# Linux.
 # Eclipse Temurin is taken from the Adoptium API, other distributions like
 # Zulu, Corretto or Liberica from the foojay Disco API, any other tarball from
 # a URL. The binaries are verified by their checksums and unpacked into the
@@ -30,7 +31,7 @@
 # an exported CDPATH would make cd print the directory
 unset CDPATH
 
-VERSION="2.0.0"
+VERSION="2.1.0"
 COPYRIGHT="Copyright (c) 2026 Johann N. Löfflmann, <https://johann.loefflmann.net>"
 HOME_PAGE="https://github.com/jonelo/updatejdk"
 ADOPTIUM_API="https://api.adoptium.net/v3"
@@ -68,14 +69,16 @@ ${pad}[<options>]
 ${pad}[-S|--sha256 <hash>] [<options>]
        ${name} -u|--update [<variant>] [-a|--api <distribution>]
 ${pad}[<options>]
+       ${name} -r|--remove <variant> [-a|--api <distribution>]
+${pad}[-d <path>] [-n]
        ${name} -g|--get <variant> [-a|--api <distribution>]
 ${pad}[-o|--os <os>] [-p|--package <format>] [-d <path>]
        ${name} -h|--help
        ${name} -v|--version
        ${name} -C|--copyright
 
-Lists, installs, updates and downloads JDKs and JREs of Eclipse Temurin and
-other distributions.
+Lists, installs, updates, removes and downloads JDKs and JREs of Eclipse
+Temurin and other distributions.
 
 Actions:
   -l, --list [<variant>|<architecture>]
@@ -89,6 +92,9 @@ Actions:
                            installed already
   -u, --update [<variant>] update an installed variant, or all installed
                            variants if <variant> is omitted
+  -r, --remove <variant>   remove an installed variant, also from
+                           update-alternatives, only if it was installed by
+                           this script
   -g, --get <variant>      download the package of a variant and its checksum
                            to the current directory or the one given by -d,
                            but do not install it
@@ -101,7 +107,8 @@ Options:
                            with -l, and with -u and no <variant>, only that
                            distribution, with -l and no <distribution> list
                            them all, or those for the <variant>,
-                           <architecture>, -o and -p of -l
+                           <architecture>, -o and -p of -l, with -r also
+                           custom for an installation by -s
   -C, --copyright          print the copyright and the license and exit
   -d, --dir <path>         the JVM directory, defaults to
                            /Library/Java/JavaVirtualMachines on macOS and
@@ -120,7 +127,8 @@ Options:
                            Contents/Home on macOS), with -u and no <variant>
                            to the highest feature version
   -n, --dry-run            with -i, -u or -g, look up the releases and show what
-                           would be done, but do not change anything
+                           would be done, but do not change anything, with
+                           -r, show what would be removed
       --no-space-check     with -i, -u or -g, do not stop if the free space
                            seems too small, only warn about it
   -o, --os <os>            with -l or -g, the operating system: mac, linux,
@@ -155,7 +163,8 @@ update-alternatives --config java
 <variant> is <feature-version>[:jdk|:jre][:<architecture>], the type
 defaults to jdk, the architecture to the one of this machine.
 <feature-version> is a number like 21, or "lts" for the most recent LTS
-release, or "latest" for the most recent feature release.
+release, or "latest" for the most recent feature release, but -r takes a
+number only.
 <architecture> is one of x64 (or x86_64, amd64), aarch64 (or arm64), arm,
 ppc64le, s390x and riscv64. Another one than this machine's can only be
 installed into a directory of your own by -d, its name contains the
@@ -183,6 +192,8 @@ Examples:
   $(basename "$0") -u -t
   $(basename "$0") -u
   $(basename "$0") -u -z ~/Downloads/tzupdater.jar
+  $(basename "$0") -r 21:jre -a liberica -n
+  $(basename "$0") -r 21:jre -a liberica
 
 Home page and issues: <${HOME_PAGE}>
 EOL
@@ -754,11 +765,11 @@ function distroOf {
 
 # params: installation directory
 # prints the path of the release file, on macOS inside the bundle unless the
-# installation has no bundle structure
+# installation has no bundle structure, the file may be missing, see findHome
 #---------------------------------------------------------------
 function releaseFileOf {
 #---------------------------------------------------------------
-  if [ "$OS" = "mac" ] && { [ -d "$1/Contents" ] || [ ! -f "$1/release" ]; }; then
+  if [ "$OS" = "mac" ] && { [ -d "$1/Contents" ] || { [ ! -f "$1/release" ] && [ ! -x "$1/bin/java" ]; }; }; then
     printf "%s/Contents/Home/release" "$1"
   else
     printf "%s/release" "$1"
@@ -787,13 +798,17 @@ function releaseValue {
 # params: installation directory
 # prints the installed version, in the format of the Adoptium API's
 # openjdk_version for Temurin, or nothing if there is no installation of
-# this script: a Temurin, or a directory that has a marker file
+# this script: a Temurin, or a directory that has a marker file, which also
+# has the version if there is no release file
 #---------------------------------------------------------------
 function installedVersion {
 #---------------------------------------------------------------
   local release
   release="$(releaseFileOf "$1")"
-  [ -f "$release" ] || return
+  if [ ! -f "$release" ]; then
+    [ -x "$(dirname "$release")/bin/java" ] && releaseValue "$(markerOf "$1")" version
+    return
+  fi
   if [ "$(distroOf "$1")" = "temurin" ]; then
     [ "$(releaseValue "$release" IMPLEMENTOR)" = "Eclipse Adoptium" ] || return
   else
@@ -849,6 +864,15 @@ function listInstalled {
     [ -z "$(packageOwner "$dir")" ] &&
       printf "%s:%s:%s:%s\n" "$distro" "$feature" "$type" "$arch"
   done | sort -t: -k2,2n -k1,1 -k3,3 -k4,4
+}
+
+
+# params: feature version, type, architecture
+# prints the distributions that have this variant installed, one per line
+#---------------------------------------------------------------
+function installedDistros {
+#---------------------------------------------------------------
+  listInstalled | awk -F: -v v="$1:$2:$3" '$2 ":" $3 ":" $4 == v { print $1 }'
 }
 
 
@@ -1218,7 +1242,8 @@ function lookupUrl {
 
 # params: directory the archive was extracted to
 # prints the directory to install: the folder that contains the release file,
-# on macOS the bundle that contains Contents/Home/release if there is one
+# on macOS the bundle that contains Contents/Home/release if there is one, or
+# without any release file, like in Corretto 8, the one that contains bin/java
 #---------------------------------------------------------------
 function findHome {
 #---------------------------------------------------------------
@@ -1229,6 +1254,9 @@ function findHome {
   fi
   # others like Liberica's JRE for macOS have no bundle structure at all
   [ -n "$found" ] || found="$(find "$1" -maxdepth 3 -name release -type f)"
+  # where the release file would be, but not for the jre inside of a JDK 8
+  [ -n "$found" ] || found="$(find "$1" -maxdepth 6 -path '*/bin/java' ! -path '*/jre/bin/java' -type f |
+                              sed 's|/bin/java$|/release|')"
   local release count=0 home=""
   while IFS= read -r release; do
     [ -n "$release" ] || continue
@@ -1398,6 +1426,33 @@ function getVariant {
 }
 
 
+# sets the SELinux context of an installation, as mv keeps the one of the
+# temporary directory, which services must not execute
+# params: directory, sudo command or empty
+#---------------------------------------------------------------
+function restoreContext {
+#---------------------------------------------------------------
+  local dir="$1" sudo="$2" bin output
+  command -v restorecon > /dev/null 2>&1 || return 0
+  # it warns about directories without a default context, like those in /tmp
+  output="$($sudo restorecon -R "$dir" 2>&1)" ||
+    printf >&2 "WARNING: could not restore the SELinux context of %s: %s\n" "$dir" "$output"
+  # the policy knows the executables of /usr/lib/jvm/java* only and takes others
+  # for libraries (lib_t), with which systemd runs a service in its own domain,
+  # where the JVM is not allowed to generate code
+  for bin in "${dir}/bin" "${dir}/jre/bin"; do
+    [ -f "${bin}/java" ] || continue
+    # shellcheck disable=SC2012 # the context is printed by ls only
+    case "$(ls -Z "${bin}/java" 2>/dev/null)" in
+      *:lib_t:*|*:lib_t\ *)
+        $sudo chcon -R -h -t bin_t "$bin" ||
+          printf >&2 "WARNING: could not set the SELinux type of %s to bin_t.\n" "$bin"
+        ;;
+    esac
+  done
+}
+
+
 # params: distribution, feature version, type, architecture
 # looks up, downloads, verifies and installs a variant, replaces an older
 # installation
@@ -1510,7 +1565,14 @@ function installVariant {
   local home
   home="$(findHome "$extract")"
   [ -n "$home" ] ||
-    fail "$(printf "%s does not contain exactly one Java with a release file." "$name")"
+    fail "$(printf "%s does not contain exactly one Java." "$name")"
+  local has_release=1
+  if [ ! -f "$(releaseFileOf "$home")" ]; then
+    [ "$distro" != "custom" ] ||
+      fail "$(printf "%s contains a Java without a release file, so its version is unknown." "$name")"
+    has_release=0
+    printf "Note: %s has no release file, so its architecture is not checked.\n" "$name"
+  fi
   local os_arch found_arch
   os_arch="$(releaseValue "$(releaseFileOf "$home")" OS_ARCH)"
   if [ -n "$os_arch" ]; then
@@ -1560,11 +1622,7 @@ function installVariant {
     fail "$(printf "could not move the new installation to %s." "$dest")"
   fi
   STAGING=""
-  # with SELinux, mv keeps the context of the temporary directory
-  if [ $as_root -eq 1 ] && command -v restorecon > /dev/null 2>&1; then
-    $sudo restorecon -R "$dest" ||
-      printf >&2 "WARNING: could not restore the SELinux context of %s.\n" "$dest"
-  fi
+  restoreContext "$dest" "$sudo"
   if [ -e "$backup" ]; then
     $sudo rm -rf "$backup" && printf "Removed the previous installation %s\n" "$installed"
   fi
@@ -1573,8 +1631,12 @@ function installVariant {
     temurin) source="adoptium" ;;
     custom) source="url" ;;
   esac
-  printf 'source="%s"\ndistro="%s"\narch="%s"\nfilename="%s"\nurl="%s"\nchecksum="%s"\n' \
-         "$source" "$distro" "$arch" "$name" "$link" "$checksum" | $sudo tee "$marker" > /dev/null ||
+  {
+    printf 'source="%s"\ndistro="%s"\narch="%s"\nfilename="%s"\nurl="%s"\nchecksum="%s"\n' \
+           "$source" "$distro" "$arch" "$name" "$link" "$checksum"
+    # nothing but the lookup tells the version then
+    [ $has_release -eq 1 ] || printf 'version="%s"\n' "$PKG_RELEASE"
+  } | $sudo tee "$marker" > /dev/null ||
     printf >&2 "WARNING: could not write %s.\n" "$marker"
 
   printf "Installed %s in %s\n" "$(installedVersion "$dest")" "$dest"
@@ -1761,14 +1823,16 @@ function resolveLinkPath {
   elif [ -d "$LINK" ]; then
     LINK_PATH="${LINK%/}/latest"
   elif [ -n "$TARGET_DIR" ] && [ "$(physicalPath "$LINK")" = "$(physicalPath "$TARGET_DIR")" ]; then
-    # the directory of -d is created by the installation
     LINK_PATH="${LINK%/}/latest"
-    return
   else
     LINK_PATH="$LINK"
   fi
-  [ -d "$(dirname "$LINK_PATH")" ] ||
-    fail "$(printf "%s is not a directory." "$(dirname "$LINK_PATH")")"
+  local parent
+  parent="$(dirname "$LINK_PATH")"
+  # the directory of -d is created by the installation
+  [ -d "$parent" ] ||
+    { [ -n "$TARGET_DIR" ] && [ "$(physicalPath "$parent")" = "$(physicalPath "$TARGET_DIR")" ]; } ||
+    fail "$(printf "%s is not a directory." "$parent")"
   [ ! -e "$LINK_PATH" ] || [ -L "$LINK_PATH" ] ||
     fail "$(printf "%s exists, but it is not a symbolic link, refusing to replace it." "$LINK_PATH")"
 }
@@ -1880,11 +1944,9 @@ function updateVariants {
     LINK_DIR="$(installDirOf "$DISTRO" "$FEATURE" "$TYPE" "$VARIANT_ARCH")"
     if [ -z "$(installedVersion "$LINK_DIR")" ]; then
       # name the distributions that have this variant installed, if any
-      local variant distro feature type arch others=""
-      for variant in $(listInstalled); do
-        IFS=: read -r distro feature type arch <<< "$variant"
-        [ "$feature:$type:$arch" = "$FEATURE:$TYPE:$VARIANT_ARCH" ] && [ "$distro" != "custom" ] &&
-          others="${others:+$others, }${distro}"
+      local distro others=""
+      for distro in $(installedDistros "$FEATURE" "$TYPE" "$VARIANT_ARCH"); do
+        [ "$distro" = "custom" ] || others="${others:+$others, }${distro}"
       done
       [ -z "$others" ] ||
         fail "$(printf "there is no %s %s %s for %s in %s, but one from %s, use -a %s." \
@@ -1925,6 +1987,110 @@ function updateVariants {
 }
 
 
+# params: distribution, feature version, type, architecture
+# removes an installation of this script, its alternatives before and its
+# marker file after it, so that it can be run again if it is interrupted
+#---------------------------------------------------------------
+function removeVariant {
+#---------------------------------------------------------------
+  local distro="$1" feature="$2" type="$3" arch="$4"
+  # it becomes a part of the path to remove
+  [[ "$distro" =~ ^[a-z][a-z0-9_]*$ ]] ||
+    fail "$(printf "\"%s\" is not a valid name of a distribution." "$distro")"
+  local dest marker
+  dest="$(installDirOf "$distro" "$feature" "$type" "$arch")"
+  marker="$(markerOf "$dest")"
+
+  if [ ! -e "$dest" ] && [ ! -L "$dest" ] && [ ! -f "$marker" ]; then
+    local other others=""
+    for other in $(installedDistros "$feature" "$type" "$arch"); do
+      others="${others:+$others, }${other}"
+    done
+    [ -z "$others" ] ||
+      fail "$(printf "there is no %s %s %s for %s in %s, but one from %s, use -a %s." \
+                     "$distro" "$type" "$feature" "$arch" "$TARGET_DIR" "$others" "${others%%,*}")"
+    fail "$(printf "%s %s %s for %s is not installed in %s." "$distro" "$type" "$feature" "$arch" "$TARGET_DIR")"
+  fi
+  local owner
+  owner="$(packageOwner "$dest")"
+  [ -z "$owner" ] ||
+    fail "$(printf "%s is managed by the package %s, remove it by the package manager." "$dest" "$owner")"
+  # even a Temurin, which -i would replace, may be from an installer
+  [ -f "$marker" ] ||
+    fail "$(printf "%s was not installed by this script, there is no %s, refusing to remove it." "$dest" "$marker")"
+  [ ! -L "$dest" ] ||
+    fail "$(printf "%s is a symbolic link, refusing to remove it." "$dest")"
+
+  local installed
+  installed="$(installedVersion "$dest")"
+  if [ -d "$dest" ]; then
+    printf "Installed: %s in %s\n" "${installed:-an incomplete installation}" "$dest"
+  else
+    printf "%s is gone already, only its record is left.\n" "$dest"
+  fi
+
+  local tools="" tool
+  if [ -n "$ALTERNATIVES" ] && [ "$TARGET_DIR" = "$DEFAULT_DIR" ]; then
+    for tool in java javac; do
+      "$ALTERNATIVES" --display "$tool" 2>/dev/null |
+        awk -v path="${dest}/bin/${tool}" '$1 == path { found = 1 } END { exit !found }' &&
+        tools="${tools:+$tools }${tool}"
+    done
+  fi
+
+  # links like those of -L, which are not removed, as they may be in use
+  local links=() link physical target
+  physical="$(physicalPath "$dest")"
+  for link in "${TARGET_DIR}"/*; do
+    [ -L "$link" ] && [ -d "$link" ] || continue
+    target="$(physicalPath "$link")"
+    case "$target" in
+      "$physical"|"$physical"/*) links+=("$link") ;;
+    esac
+  done
+
+  if [ $DRYRUN -eq 1 ]; then
+    for tool in $tools; do
+      printf "Would remove %s from %s\n" "${dest}/bin/${tool}" "$ALTERNATIVES"
+    done
+    [ ! -d "$dest" ] || printf "Would remove %s\n" "$dest"
+    printf "Would remove %s\n" "$marker"
+    for link in "${links[@]}"; do
+      printf "Would leave the symbolic link %s without its target\n" "$link"
+    done
+    return 0
+  fi
+
+  local sudo=""
+  if [ "$(id -u)" -ne 0 ] &&
+     { [ -n "$tools" ] || [ ! -w "$TARGET_DIR" ] || [ ! -w "$(dirname "$marker")" ] ||
+       { [ -d "$dest" ] && [ ! -w "$dest" ]; }; }; then
+    [ -n "$SUDO" ] ||
+      fail "$(printf "root privileges are required to remove %s, run as root." "$dest")"
+    sudo="$SUDO"
+    printf "Root privileges are required to remove %s.\n" "$dest"
+    $sudo true || fail "$(printf "could not obtain root privileges to remove %s." "$dest")"
+  fi
+
+  # if it is the selected one, the alternatives system selects another one
+  for tool in $tools; do
+    $sudo "$ALTERNATIVES" --remove "$tool" "${dest}/bin/${tool}" ||
+      fail "$(printf "could not remove %s from %s." "${dest}/bin/${tool}" "$ALTERNATIVES")"
+    printf "Removed %s from %s\n" "${dest}/bin/${tool}" "$ALTERNATIVES"
+  done
+  if [ -d "$dest" ]; then
+    $sudo rm -rf "$dest" || fail "$(printf "could not remove %s completely." "$dest")"
+    printf "Removed %s\n" "$dest"
+  fi
+  $sudo rm -f "$marker" || fail "$(printf "could not remove %s." "$marker")"
+  printf "Removed %s\n" "$marker"
+  [ -n "$(ls -A "$(dirname "$marker")")" ] || $sudo rmdir "$(dirname "$marker")"
+  for link in "${links[@]}"; do
+    printf >&2 "WARNING: the symbolic link %s has no target anymore, remove it or point it to another variant by -L.\n" "$link"
+  done
+}
+
+
 # params: path
 # prints the path without trailing slashes
 #---------------------------------------------------------------
@@ -1952,7 +2118,7 @@ function cleanup {
 #---------------------------------------------------------------
 function setAction {
 #---------------------------------------------------------------
-  [ -z "$ACTION" ] || { usage >&2; fail "only one of -l, -i, -u and -g can be given."; }
+  [ -z "$ACTION" ] || { usage >&2; fail "only one of -l, -i, -u, -r and -g can be given."; }
   ACTION="$1"
 }
 
@@ -1992,6 +2158,10 @@ function main {
         if [ -n "$2" ] && [ "${2#-}" = "$2" ]; then LIST_ARG="$2"; shift; fi ;;
       -i|--install)
         setAction install
+        [ -n "$2" ] && [ "${2#-}" = "$2" ] || { usage >&2; fail "$(printf "%s requires a variant." "$1")"; }
+        VARIANT="$2"; shift ;;
+      -r|--remove)
+        setAction remove
         [ -n "$2" ] && [ "${2#-}" = "$2" ] || { usage >&2; fail "$(printf "%s requires a variant." "$1")"; }
         VARIANT="$2"; shift ;;
       -g|--get)
@@ -2060,22 +2230,23 @@ function main {
     esac
     shift
   done
-  [ -n "$ACTION" ] || { usage >&2; fail "one of -l, -i, -u and -g is required."; }
+  [ -n "$ACTION" ] || { usage >&2; fail "one of -l, -i, -u, -r and -g is required."; }
   [ -n "$DISTRO" ] || [ "$ACTION" = "list" ] ||
     { usage >&2; fail "-a requires a distribution, list them by -l -a."; }
   local option
-  if [ "$ACTION" = "list" ] || [ "$ACTION" = "get" ]; then
+  if [ "$ACTION" = "list" ] || [ "$ACTION" = "get" ] || [ "$ACTION" = "remove" ]; then
     for option in "$KEEP:-k" "$TEST:-t" "${LINK:+1}:-L" "${TZUPDATER:+1}:-z"; do
       case "$option" in
         1:*) usage >&2; fail "$(printf "%s can only be used with -i and -u." "${option#1:}")" ;;
       esac
     done
   fi
-  [ $DRYRUN -eq 0 ] || [ "$ACTION" != "list" ] || { usage >&2; fail "-n can only be used with -i, -u and -g."; }
-  [ $FORCE -eq 0 ] || [ "$ACTION" != "list" ] || { usage >&2; fail "-f can only be used with -i, -u and -g."; }
-  [ $SPACE_CHECK -eq 1 ] || [ "$ACTION" != "list" ] ||
+  [ $DRYRUN -eq 0 ] || [ "$ACTION" != "list" ] || { usage >&2; fail "-n can only be used with -i, -u, -r and -g."; }
+  [ $FORCE -eq 0 ] || { [ "$ACTION" != "list" ] && [ "$ACTION" != "remove" ]; } ||
+    { usage >&2; fail "-f can only be used with -i, -u and -g."; }
+  [ $SPACE_CHECK -eq 1 ] || { [ "$ACTION" != "list" ] && [ "$ACTION" != "remove" ]; } ||
     { usage >&2; fail "--no-space-check can only be used with -i, -u and -g."; }
-  if [ "$ACTION" = "install" ] || [ "$ACTION" = "update" ]; then
+  if [ "$ACTION" = "install" ] || [ "$ACTION" = "update" ] || [ "$ACTION" = "remove" ]; then
     for option in "${OS_ARG:+1}:-o" "${FORMAT_ARG:+1}:-p"; do
       case "$option" in
         1:*) usage >&2; fail "$(printf "%s can only be used with -l and -g." "${option#1:}")" ;;
@@ -2090,7 +2261,13 @@ function main {
   [ -z "$TZDATA_URL" ] || [ -n "$TZUPDATER" ] || { usage >&2; fail "-Z can only be used with -z."; }
   [ $ORACLE_VENDOR -eq 0 ] || [ -n "$TZUPDATER" ] || { usage >&2; fail "-O can only be used with -z."; }
   [ -z "$SHA256_ARG" ] || [ -n "$SOURCE_URL" ] || { usage >&2; fail "-S can only be used with -s."; }
-  [ "$DISTRO" != "custom" ] ||
+  # lts and latest change, they may not be what was installed by them
+  if [ "$ACTION" = "remove" ]; then
+    case "${VARIANT%%:*}" in
+      ""|*[!0-9]*) usage >&2; fail "-r needs a variant with a feature version like 21, not lts or latest." ;;
+    esac
+  fi
+  [ "$DISTRO" != "custom" ] || [ "$ACTION" = "remove" ] ||
     { usage >&2; fail "custom is not a distribution for -a, install from a URL by -i and -s without -a."; }
   if [ -n "$SOURCE_URL" ]; then
     [ "$ACTION" = "install" ] || { usage >&2; fail "-s can only be used with -i."; }
@@ -2111,20 +2288,23 @@ function main {
   # needs the default TARGET_DIR
   [ -z "$LINK" ] || resolveLinkPath
   SUDO="$(rootCommand)"
-  checkPrerequisites curl tar "${SHA_CMD%% *}"
-  setPackagePlatform "${OS_ARG:-$OS}"
-  # the formats to look for, an installation can be made of tar.gz and tar.xz
-  PKG_FORMATS="$PKG_FORMAT"
-  [ "$ACTION" = "install" ] || [ "$ACTION" = "update" ] && PKG_FORMATS="tar.gz tar.xz"
+  # -r needs neither the APIs nor a temporary directory
+  if [ "$ACTION" != "remove" ]; then
+    checkPrerequisites curl tar "${SHA_CMD%% *}"
+    setPackagePlatform "${OS_ARG:-$OS}"
+    # the formats to look for, an installation can be made of tar.gz and tar.xz
+    PKG_FORMATS="$PKG_FORMAT"
+    [ "$ACTION" = "install" ] || [ "$ACTION" = "update" ] && PKG_FORMATS="tar.gz tar.xz"
 
-  TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/updatejdk.XXXXXX")" || fail "could not create a temporary directory."
-  trap cleanup EXIT
-  command -v jq > /dev/null 2>&1 || fetchJq
+    TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/updatejdk.XXXXXX")" || fail "could not create a temporary directory."
+    trap cleanup EXIT
+    command -v jq > /dev/null 2>&1 || fetchJq
 
-  case "$DISTRO" in
-    temurin|custom|"") ;;
-    *) checkFoojayDistro "$DISTRO" ;;
-  esac
+    case "$DISTRO" in
+      temurin|custom|"") ;;
+      *) checkFoojayDistro "$DISTRO" ;;
+    esac
+  fi
   # the argument of -l is an architecture, or a variant to list only that
   LIST_ARCH="$ARCH"
   LIST_FEATURE=""
@@ -2153,6 +2333,9 @@ function main {
       installVariantAndTzdata "$DISTRO" "$FEATURE" "$TYPE" "$VARIANT_ARCH"
       LINK_DIR="$(installDirOf "$DISTRO" "$FEATURE" "$TYPE" "$VARIANT_ARCH")" ;;
     update) updateVariants "$VARIANT" ;;
+    remove)
+      parseVariant "$DISTRO" "$VARIANT"
+      removeVariant "$DISTRO" "$FEATURE" "$TYPE" "$VARIANT_ARCH" ;;
     get)
       parseVariant "$DISTRO" "$VARIANT"
       getVariant "$DISTRO" "$FEATURE" "$TYPE" "$VARIANT_ARCH" ;;
